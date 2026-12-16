@@ -92,7 +92,7 @@ const expired = value => {
   const time = Date.parse(String(value || "").replace(" ", "T") + (String(value || "").includes("Z") ? "" : "Z"));
   return !Number.isFinite(time) || time <= Date.now();
 };
-const publicUser = user => ({ id: user.id, name: user.full_name, email: user.email, role: user.role });
+const publicUser = user => ({ id: user.id, name: user.full_name, email: user.email, role: user.role, account_type: user.account_type || (user.role === "client" ? "personal" : user.role) });
 const userFor = async (req, env) => {
   const auth = req.headers.get("authorization") || "";
   if (!auth.startsWith("Bearer ")) return null;
@@ -115,10 +115,12 @@ export default {
       if (url.pathname === "/api/health" && req.method === "GET") {
         const { state } = await readState(env);
         const counts = Object.fromEntries(TABLE_NAMES.map(name => [name, state.tables[name].length]));
-        return json({ app: "Home", storage: "R2", bucket: "nova8i", object: STATE_KEY, d1: false, counts });
+        return json({ app: "Home", storage: "R2", bucket: "nova8i", object: STATE_KEY, d1: false, schema: "home-r2-v1", canonicalPropertyCollection: "listings", legacyPropertyCollection: "properties", counts });
       }
       if (!url.pathname.startsWith("/api/")) return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff" } });
-      const path = url.pathname.slice(4);
+      const requestedPath = url.pathname.slice(4);
+      // Keep older property clients compatible while listings remains the single canonical collection.
+      const path = requestedPath === "properties" ? "listings" : requestedPath;
       const data = req.method === "POST" ? await requestBody(req) : {};
       if (path === "auth/register" && req.method === "POST") {
         const name = String(data.name || "").trim();
@@ -134,7 +136,7 @@ export default {
         const created = await mutateState(env, state => {
           if (state.tables.users.some(user => String(user.email).toLowerCase() === email)) return false;
           const timestamp = now();
-          state.tables.users.push({ id: userId, email, password_hash, full_name: name, role, status: "active", email_verified_at: null, created_at: timestamp, updated_at: timestamp });
+          state.tables.users.push({ id: userId, email, password_hash, full_name: name, role, account_type: requestedRole, status: "active", email_verified_at: null, created_at: timestamp, updated_at: timestamp });
           if (role === "client") state.tables.clients.push({ id: crypto.randomUUID(), user_id: userId, phone: null, country: null, preferred_language: "en", created_at: timestamp });
           else state.tables.agents.push({ id: crypto.randomUUID(), user_id: userId, agency_name: requestedRole === "agency" ? name : null, phone: null, license_number: null, approval_status: "pending", created_at: timestamp });
           state.tables.sessions.push(session);
