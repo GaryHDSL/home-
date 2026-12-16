@@ -37,20 +37,231 @@ function initMap(){if(!window.L)return;map=L.map('map').setView([-26.2041,28.047
 function locateMe(){if(!navigator.geolocation)return alert('Location is not available in this browser.');navigator.geolocation.getCurrentPosition(function(pos){map.setView([pos.coords.latitude,pos.coords.longitude],12);L.marker([pos.coords.latitude,pos.coords.longitude]).addTo(map).bindPopup('Your location').openPopup()},function(){alert('Could not access your location.')})}
 initMap();loadListings();if(token)loadDashboard();
 </script></body></html>`;
-const SCHEMA = [
-"CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'personal', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-"CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-"CREATE TABLE IF NOT EXISTS listings (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('sale','rent')), property_type TEXT NOT NULL, price REAL NOT NULL, city TEXT NOT NULL, address TEXT, beds INTEGER DEFAULT 0, baths INTEGER DEFAULT 0, description TEXT, image_url TEXT, latitude REAL, longitude REAL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-"CREATE TABLE IF NOT EXISTS saved_listings (user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, listing_id INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id,listing_id))",
-"CREATE TABLE IF NOT EXISTS enquiries (id INTEGER PRIMARY KEY AUTOINCREMENT, listing_id INTEGER NOT NULL REFERENCES listings(id), sender_id INTEGER NOT NULL REFERENCES users(id), recipient_id INTEGER NOT NULL REFERENCES users(id), message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-"CREATE TABLE IF NOT EXISTS viewing_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, listing_id INTEGER NOT NULL REFERENCES listings(id), user_id INTEGER NOT NULL REFERENCES users(id), requested_at TEXT, message TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
-"CREATE TABLE IF NOT EXISTS offers (id INTEGER PRIMARY KEY AUTOINCREMENT, listing_id INTEGER NOT NULL REFERENCES listings(id), buyer_id INTEGER NOT NULL REFERENCES users(id), amount REAL NOT NULL, message TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
-];
-const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','access-control-allow-origin':'*','cache-control':'no-store'}});
-const hash=async s=>{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,'0')).join('')};
-const passwordHash=async p=>{const salt=crypto.getRandomValues(new Uint8Array(16));const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(p),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt,iterations:180000,hash:'SHA-256'},key,256);return btoa(String.fromCharCode(...salt))+'.'+btoa(String.fromCharCode(...new Uint8Array(bits)))};
-const verifyPassword=async(p,stored)=>{try{if(typeof stored!=='string'||!stored.includes('.'))return false;const parts=stored.split('.');if(parts.length!==2)return false;const salt=Uint8Array.from(atob(parts[0]),c=>c.charCodeAt(0));if(salt.length!==16)return false;const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(p),'PBKDF2',false,['deriveBits']);const bits=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',salt,iterations:180000,hash:'SHA-256'},key,256));const expected=Uint8Array.from(atob(parts[1]),c=>c.charCodeAt(0));if(expected.length!==bits.length)return false;let diff=0;for(let i=0;i<bits.length;i++)diff|=bits[i]^expected[i];return diff===0}catch{return false}};
-const body=async r=>{try{return await r.json()}catch{return {}}};
-async function setup(db){for(const sql of SCHEMA)await db.prepare(sql).run();try{await db.prepare('ALTER TABLE sessions ADD COLUMN token_hash TEXT').run()}catch(e){}await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash)').run()}
-async function userFor(req,db){const h=req.headers.get('authorization')||'';if(!h.startsWith('Bearer '))return null;const th=await hash(h.slice(7));const row=await db.prepare("SELECT u.id,u.full_name AS name,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>datetime('now')").bind(th).first();return row||null}
-export default {async fetch(req,env){const url=new URL(req.url);if(req.method==='OPTIONS')return new Response(null,{headers:{'access-control-allow-origin':'*','access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'Content-Type,Authorization'}});try{if(url.pathname==='/api/health'){const t=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();return json({app:'Home',database:'connected',tables:t.results})}if(url.pathname.startsWith('/api/')){const path=url.pathname.slice(4),data=await body(req);if(path==='/auth/register'&&req.method==='POST'){const name=String(data.name||'').trim(),email=String(data.email||'').trim().toLowerCase(),password=String(data.password||''),role=['personal','agent','agency'].includes(data.role)?data.role:'personal';if(name.length<2||name.length>120||!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)||email.length>254||password.length<8||password.length>256)return json({error:'Enter your name, a valid email and a password of at least 8 characters.'},400);const exists=await env.DB.prepare('SELECT id FROM users WHERE email=?').bind(email).first();if(exists)return json({error:'An account with this email already exists.'},409);const ph=await passwordHash(password),uid=crypto.randomUUID(),dbRole=role==='personal'?'client':'agent',token=crypto.randomUUID()+crypto.randomUUID(),statements=[env.DB.prepare("INSERT INTO users(id,email,password_hash,full_name,role,status) VALUES(?,?,?,?,?,'active')").bind(uid,email,ph,name,dbRole)];if(dbRole==='client')statements.push(env.DB.prepare('INSERT INTO clients(id,user_id) VALUES(?,?)').bind(crypto.randomUUID(),uid));else statements.push(env.DB.prepare('INSERT INTO agents(id,user_id) VALUES(?,?)').bind(crypto.randomUUID(),uid));statements.push(env.DB.prepare("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,datetime('now','+30 days'))").bind(crypto.randomUUID(),uid,await hash(token)));try{await env.DB.batch(statements)}catch(e){if(/unique|constraint/i.test(String(e.message)))return json({error:'An account with this email already exists.'},409);throw e}return json({token,user:{id:uid,name,email,role:dbRole}},201)}if(path==='/auth/login'&&req.method==='POST'){const email=String(data.email||'').trim().toLowerCase(),password=String(data.password||'');if(!email||!password)return json({error:'Enter your email and password.'},400);const u=await env.DB.prepare('SELECT id,email,password_hash,full_name,role,status FROM users WHERE email=?').bind(email).first();if(!u||!await verifyPassword(password,u.password_hash))return json({error:'Email or password is incorrect.'},401);if(u.status!=='active')return json({error:u.status==='pending'?'Your account is awaiting approval.':'This account is not active. Please contact support.'},403);const token=crypto.randomUUID()+crypto.randomUUID();await env.DB.prepare("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,datetime('now','+30 days'))").bind(crypto.randomUUID(),u.id,await hash(token)).run();return json({token,user:{id:u.id,name:u.full_name,email:u.email,role:u.role}})}const user=await userFor(req,env.DB);if(path==='/auth/logout'&&req.method==='POST'){const h=(req.headers.get('authorization')||'').replace('Bearer ','');if(h)await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await hash(h)).run();return json({ok:true})}if(path==='/listings'&&req.method==='GET'){let sql="SELECT l.id,l.title,l.purpose,l.property_type,l.price,l.city,l.address,l.beds,l.baths,l.description,l.image_url,l.latitude,l.longitude,l.status,l.created_at,u.full_name AS advertiser FROM listings l JOIN users u ON u.id=l.user_id WHERE l.status='active'",args=[];const p=url.searchParams.get('purpose'),t=url.searchParams.get('type'),q=url.searchParams.get('q'),m=url.searchParams.get('max');if(p){sql+=' AND l.purpose=?';args.push(p)}if(t){sql+=' AND l.property_type=?';args.push(t)}if(q){sql+=' AND l.city LIKE ?';args.push('%'+q+'%')}if(m){sql+=' AND l.price<=?';args.push(Number(m))}sql+=' ORDER BY l.created_at DESC LIMIT 100';const res=await env.DB.prepare(sql).bind(...args).all();return json({listings:res.results})}if(path==='/listings'&&req.method==='POST'){if(!user)return json({error:'Please log in to publish a property.'},401);const title=String(data.title||'').trim(),city=String(data.city||'').trim(),price=Number(data.price);if(title.length<5||city.length<2||!Number.isFinite(price)||price<=0||!['sale','rent'].includes(data.purpose))return json({error:'Please complete the required property details.'},400);const r=await env.DB.prepare("INSERT INTO listings(user_id,title,purpose,property_type,price,city,address,beds,baths,description) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(user.id,title,data.purpose,String(data.property_type||'House'),price,city,String(data.address||''),Number(data.beds||0),Number(data.baths||0),String(data.description||'')).run();return json({ok:true,id:r.meta.last_row_id},201)}if(path==='/me'&&req.method==='GET'){if(!user)return json({error:'Not signed in'},401);return json({user})}if(!user)return json({error:'Please sign in to use your account.'},401);if(path==='/saved'&&req.method==='GET'){const r=await env.DB.prepare('SELECT l.* FROM saved_listings s JOIN listings l ON l.id=s.listing_id WHERE s.user_id=? ORDER BY s.created_at DESC').bind(user.id).all();return json({listings:r.results})}if(path==='/saved'&&req.method==='POST'){await env.DB.prepare('INSERT OR IGNORE INTO saved_listings(user_id,listing_id) VALUES(?,?)').bind(user.id,Number(data.listing_id)).run();return json({ok:true})}if(path==='/my-listings'&&req.method==='GET'){const r=await env.DB.prepare('SELECT * FROM listings WHERE user_id=? ORDER BY created_at DESC').bind(user.id).all();return json({listings:r.results})}if(path==='/enquiries'&&req.method==='POST'){const l=await env.DB.prepare('SELECT id,user_id FROM listings WHERE id=? AND status=?').bind(Number(data.listing_id),'active').first();if(!l)return json({error:'Listing not found.'},404);if(l.user_id===user.id)return json({error:'You cannot enquire about your own listing.'},400);const msg=String(data.message||'').trim();if(!msg)return json({error:'Please enter a message.'},400);await env.DB.prepare('INSERT INTO enquiries(listing_id,sender_id,recipient_id,message) VALUES(?,?,?,?)').bind(l.id,user.id,l.user_id,msg).run();return json({ok:true},201)}if(path==='/enquiries'&&req.method==='GET'){const r=await env.DB.prepare('SELECT e.*,l.title,u.name AS sender FROM enquiries e JOIN listings l ON l.id=e.listing_id JOIN users u ON u.id=e.sender_id WHERE e.recipient_id=? OR e.sender_id=? ORDER BY e.created_at DESC').bind(user.id,user.id).all();return json({enquiries:r.results})}if(path==='/viewings'&&req.method==='POST'){const l=await env.DB.prepare('SELECT id FROM listings WHERE id=? AND status=?').bind(Number(data.listing_id),'active').first();if(!l)return json({error:'Listing not found.'},404);await env.DB.prepare('INSERT INTO viewing_requests(listing_id,user_id,requested_at,message) VALUES(?,?,?,?)').bind(l.id,user.id,String(data.requested_at||''),String(data.message||'')).run();return json({ok:true},201)}if(path==='/offers'&&req.method==='POST'){const amount=Number(data.amount);if(!Number.isFinite(amount)||amount<=0)return json({error:'Enter a valid offer amount.'},400);const l=await env.DB.prepare('SELECT id FROM listings WHERE id=? AND purpose=? AND status=?').bind(Number(data.listing_id),'sale','active').first();if(!l)return json({error:'For-sale listing not found.'},404);await env.DB.prepare('INSERT INTO offers(listing_id,buyer_id,amount,message) VALUES(?,?,?,?)').bind(l.id,user.id,amount,String(data.message||'')).run();return json({ok:true},201)}return json({error:'API route not found.'},404)}return new Response(PAGE,{headers:{'content-type':'text/html; charset=utf-8','x-content-type-options':'nosniff'}})}catch(e){return json({error:'Server error',detail:e.message},500)}}};
+
+const STATE_KEY = "home/v1/state.json";
+const TABLE_NAMES = ["users","agents","clients","enquiries","listings","offers","password_reset_tokens","projects","properties","quotations","saved_listings","sessions","viewing_requests"];
+const emptyTables = () => Object.fromEntries(TABLE_NAMES.map(name => [name, []]));
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" } });
+const hash = async value => {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, "0")).join("");
+};
+const passwordHash = async password => {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 180000, hash: "SHA-256" }, key, 256);
+  return btoa(String.fromCharCode(...salt)) + "." + btoa(String.fromCharCode(...new Uint8Array(bits)));
+};
+const verifyPassword = async (password, stored) => {
+  try {
+    if (typeof stored !== "string") return false;
+    const parts = stored.split(".");
+    if (parts.length !== 2) return false;
+    const salt = Uint8Array.from(atob(parts[0]), c => c.charCodeAt(0));
+    const expected = Uint8Array.from(atob(parts[1]), c => c.charCodeAt(0));
+    if (salt.length !== 16 || expected.length !== 32) return false;
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+    const actual = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 180000, hash: "SHA-256" }, key, 256));
+    let diff = 0;
+    for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
+    return diff === 0;
+  } catch { return false; }
+};
+const readState = async env => {
+  const object = await env.STORE.get(STATE_KEY);
+  if (!object) return { state: { format: "home-r2-v1", version: 1, tables: emptyTables() }, etag: null };
+  const state = await object.json();
+  if (!state || state.format !== "home-r2-v1" || !state.tables) throw new Error("R2 state format is invalid.");
+  for (const name of TABLE_NAMES) if (!Array.isArray(state.tables[name])) state.tables[name] = [];
+  return { state, etag: object.etag };
+};
+const mutateState = async (env, change) => {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const current = await readState(env);
+    const result = await change(current.state);
+    current.state.updated_at = new Date().toISOString();
+    const options = { httpMetadata: { contentType: "application/json; charset=utf-8" } };
+    options.onlyIf = current.etag ? { etagMatches: current.etag } : { etagDoesNotMatch: "*" };
+    const saved = await env.STORE.put(STATE_KEY, JSON.stringify(current.state), options);
+    if (saved) return result;
+  }
+  throw new Error("Storage is busy. Please retry the request.");
+};
+const requestBody = async req => { try { return await req.json(); } catch { return {}; } };
+const expired = value => {
+  const time = Date.parse(String(value || "").replace(" ", "T") + (String(value || "").includes("Z") ? "" : "Z"));
+  return !Number.isFinite(time) || time <= Date.now();
+};
+const publicUser = user => ({ id: user.id, name: user.full_name, email: user.email, role: user.role });
+const userFor = async (req, env) => {
+  const auth = req.headers.get("authorization") || "";
+  if (!auth.startsWith("Bearer ")) return null;
+  const tokenHash = await hash(auth.slice(7));
+  const { state } = await readState(env);
+  const session = state.tables.sessions.find(item => item.token_hash === tokenHash && !expired(item.expires_at));
+  if (!session) return null;
+  const user = state.tables.users.find(item => item.id === session.user_id && item.status === "active");
+  return user ? publicUser(user) : null;
+};
+const getListing = (tables, id) => tables.listings.find(item => String(item.id) === String(id));
+const now = () => new Date().toISOString();
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (req.method === "OPTIONS") return new Response(null, { headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type,Authorization" } });
+    if (!env.STORE) return json({ error: "R2 storage binding is unavailable." }, 503);
+    try {
+      if (url.pathname === "/api/health" && req.method === "GET") {
+        const { state } = await readState(env);
+        const counts = Object.fromEntries(TABLE_NAMES.map(name => [name, state.tables[name].length]));
+        return json({ app: "Home", storage: "R2", bucket: "nova8i", object: STATE_KEY, d1: false, counts });
+      }
+      if (!url.pathname.startsWith("/api/")) return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff" } });
+      const path = url.pathname.slice(4);
+      const data = req.method === "POST" ? await requestBody(req) : {};
+      if (path === "auth/register" && req.method === "POST") {
+        const name = String(data.name || "").trim();
+        const email = String(data.email || "").trim().toLowerCase();
+        const password = String(data.password || "");
+        const requestedRole = ["personal", "agent", "agency"].includes(data.role) ? data.role : "personal";
+        if (name.length < 2 || name.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || password.length < 8 || password.length > 256) return json({ error: "Enter your name, a valid email and a password of at least 8 characters." }, 400);
+        const userId = crypto.randomUUID();
+        const role = requestedRole === "personal" ? "client" : "agent";
+        const password_hash = await passwordHash(password);
+        const token = crypto.randomUUID() + crypto.randomUUID();
+        const session = { id: crypto.randomUUID(), user_id: userId, token_hash: await hash(token), expires_at: new Date(Date.now() + 30 * 86400000).toISOString(), created_at: now() };
+        const created = await mutateState(env, state => {
+          if (state.tables.users.some(user => String(user.email).toLowerCase() === email)) return false;
+          const timestamp = now();
+          state.tables.users.push({ id: userId, email, password_hash, full_name: name, role, status: "active", email_verified_at: null, created_at: timestamp, updated_at: timestamp });
+          if (role === "client") state.tables.clients.push({ id: crypto.randomUUID(), user_id: userId, phone: null, country: null, preferred_language: "en", created_at: timestamp });
+          else state.tables.agents.push({ id: crypto.randomUUID(), user_id: userId, agency_name: requestedRole === "agency" ? name : null, phone: null, license_number: null, approval_status: "pending", created_at: timestamp });
+          state.tables.sessions.push(session);
+          return true;
+        });
+        if (!created) return json({ error: "An account with this email already exists." }, 409);
+        return json({ token, user: { id: userId, name, email, role } }, 201);
+      }
+      if (path === "auth/login" && req.method === "POST") {
+        const email = String(data.email || "").trim().toLowerCase();
+        const password = String(data.password || "");
+        if (!email || !password) return json({ error: "Enter your email and password." }, 400);
+        const { state } = await readState(env);
+        const user = state.tables.users.find(item => String(item.email).toLowerCase() === email);
+        if (!user || !await verifyPassword(password, user.password_hash)) return json({ error: "Email or password is incorrect." }, 401);
+        if (user.status !== "active") return json({ error: user.status === "pending" ? "Your account is awaiting approval." : "This account is not active. Please contact support." }, 403);
+        const token = crypto.randomUUID() + crypto.randomUUID();
+        const session = { id: crypto.randomUUID(), user_id: user.id, token_hash: await hash(token), expires_at: new Date(Date.now() + 30 * 86400000).toISOString(), created_at: now() };
+        await mutateState(env, current => { current.tables.sessions = current.tables.sessions.filter(item => !expired(item.expires_at)); current.tables.sessions.push(session); return true; });
+        return json({ token, user: publicUser(user) });
+      }
+      if (path === "auth/logout" && req.method === "POST") {
+        const auth = req.headers.get("authorization") || "";
+        if (auth.startsWith("Bearer ")) {
+          const tokenHash = await hash(auth.slice(7));
+          await mutateState(env, state => { state.tables.sessions = state.tables.sessions.filter(item => item.token_hash !== tokenHash); return true; });
+        }
+        return json({ ok: true });
+      }
+      if (path === "listings" && req.method === "GET") {
+        const { state } = await readState(env);
+        let items = state.tables.listings.filter(item => item.status === "active");
+        const purpose = url.searchParams.get("purpose");
+        const type = url.searchParams.get("type");
+        const query = url.searchParams.get("q");
+        const maximum = Number(url.searchParams.get("max"));
+        if (purpose) items = items.filter(item => item.purpose === purpose);
+        if (type) items = items.filter(item => String(item.property_type).toLowerCase() === type.toLowerCase());
+        if (query) items = items.filter(item => String(item.city || "").toLowerCase().includes(query.toLowerCase()) || String(item.address || "").toLowerCase().includes(query.toLowerCase()));
+        if (url.searchParams.get("max") && Number.isFinite(maximum)) items = items.filter(item => Number(item.price) <= maximum);
+        items = items.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || ""))).slice(0, 100);
+        return json({ listings: items.map(item => ({ ...item, advertiser: state.tables.users.find(user => user.id === item.user_id)?.full_name || "" })) });
+      }
+      if (path === "listings" && req.method === "POST") {
+        const user = await userFor(req, env);
+        if (!user) return json({ error: "Please log in to publish a property." }, 401);
+        const title = String(data.title || "").trim();
+        const city = String(data.city || "").trim();
+        const price = Number(data.price);
+        const purpose = String(data.purpose || "");
+        if (title.length < 5 || city.length < 2 || !Number.isFinite(price) || price <= 0 || !["sale", "rent"].includes(purpose)) return json({ error: "Please complete the required property details." }, 400);
+        const id = crypto.randomUUID();
+        await mutateState(env, state => {
+          state.tables.listings.push({ id, user_id: user.id, title, purpose, property_type: String(data.property_type || "House"), price, city, address: String(data.address || ""), beds: Number(data.beds || 0), baths: Number(data.baths || 0), description: String(data.description || ""), image_url: null, latitude: null, longitude: null, status: "active", created_at: now() });
+          return true;
+        });
+        return json({ ok: true, id }, 201);
+      }
+      if (path === "me" && req.method === "GET") {
+        const user = await userFor(req, env);
+        return user ? json({ user }) : json({ error: "Not signed in" }, 401);
+      }
+      const user = await userFor(req, env);
+      if (!user) return json({ error: "Please sign in to use your account." }, 401);
+      if (path === "saved" && req.method === "GET") {
+        const { state } = await readState(env);
+        const ids = new Set(state.tables.saved_listings.filter(item => item.user_id === user.id).map(item => String(item.listing_id)));
+        return json({ listings: state.tables.listings.filter(item => ids.has(String(item.id))) });
+      }
+      if (path === "saved" && req.method === "POST") {
+        const listingId = String(data.listing_id || "");
+        const result = await mutateState(env, state => {
+          if (!getListing(state.tables, listingId)) return false;
+          if (!state.tables.saved_listings.some(item => item.user_id === user.id && String(item.listing_id) === listingId)) state.tables.saved_listings.push({ user_id: user.id, listing_id: listingId, created_at: now() });
+          return true;
+        });
+        return result ? json({ ok: true }) : json({ error: "Listing not found." }, 404);
+      }
+      if (path === "my-listings" && req.method === "GET") {
+        const { state } = await readState(env);
+        return json({ listings: state.tables.listings.filter(item => item.user_id === user.id).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || ""))) });
+      }
+      if (path === "enquiries" && req.method === "POST") {
+        const listingId = String(data.listing_id || "");
+        const message = String(data.message || "").trim();
+        if (!message) return json({ error: "Please enter a message." }, 400);
+        const id = crypto.randomUUID();
+        const result = await mutateState(env, state => {
+          const listing = getListing(state.tables, listingId);
+          if (!listing || listing.status !== "active" || listing.user_id === user.id) return false;
+          state.tables.enquiries.push({ id, listing_id: listing.id, property_id: null, client_id: state.tables.clients.find(item => item.user_id === user.id)?.id || null, sender_id: user.id, recipient_id: listing.user_id, assigned_agent_id: null, name: user.name, email: user.email, phone: null, message, status: "new", created_at: now() });
+          return true;
+        });
+        return result ? json({ ok: true }, 201) : json({ error: "Listing not found or you cannot enquire about your own listing." }, 404);
+      }
+      if (path === "enquiries" && req.method === "GET") {
+        const { state } = await readState(env);
+        const enquiries = state.tables.enquiries.filter(item => item.recipient_id === user.id || item.sender_id === user.id).map(item => ({ ...item, title: getListing(state.tables, item.listing_id)?.title || "", sender: state.tables.users.find(u => u.id === item.sender_id)?.full_name || item.name || "" })).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+        return json({ enquiries });
+      }
+      if (path === "viewings" && req.method === "POST") {
+        const id = crypto.randomUUID();
+        const requestedAt = String(data.requested_at || "");
+        const message = String(data.message || "");
+        const result = await mutateState(env, state => {
+          const listing = getListing(state.tables, data.listing_id);
+          if (!listing || listing.status !== "active") return false;
+          state.tables.viewing_requests.push({ id, listing_id: listing.id, user_id: user.id, requested_at: requestedAt, message, status: "pending", created_at: now() });
+          return true;
+        });
+        return result ? json({ ok: true }, 201) : json({ error: "Listing not found." }, 404);
+      }
+      if (path === "offers" && req.method === "POST") {
+        const amount = Number(data.amount);
+        if (!Number.isFinite(amount) || amount <= 0) return json({ error: "Enter a valid offer amount." }, 400);
+        const id = crypto.randomUUID();
+        const result = await mutateState(env, state => {
+          const listing = getListing(state.tables, data.listing_id);
+          if (!listing || listing.purpose !== "sale" || listing.status !== "active") return false;
+          state.tables.offers.push({ id, listing_id: listing.id, buyer_id: user.id, amount, message: String(data.message || ""), status: "pending", created_at: now() });
+          return true;
+        });
+        return result ? json({ ok: true }, 201) : json({ error: "For-sale listing not found." }, 404);
+      }
+      return json({ error: "API route not found." }, 404);
+    } catch (error) {
+      return json({ error: "Server error. Please try again." }, 500);
+    }
+  }
+};
