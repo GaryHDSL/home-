@@ -7,5 +7,12 @@
       "binding": "STORE",
       "bucket_name": "nova8i"
     }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "home1",
+      "database_id": "5f53a54b-01f3-487f-8d60-31adf8d12033"
+    }
   ]
 }
