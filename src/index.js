@@ -68,24 +68,30 @@ const verifyPassword = async (password, stored) => {
   } catch { return false; }
 };
 const readState = async env => {
-  const object = await env.STORE.get(STATE_KEY);
-  if (!object) return { state: { format: "home-r2-v1", version: 1, tables: emptyTables() }, etag: null };
-  const state = await object.json();
-  if (!state || state.format !== "home-r2-v1" || !state.tables) throw new Error("R2 state format is invalid.");
+  const row = await env.DB.prepare("SELECT state_json, revision FROM app_state WHERE state_key = ?").bind(STATE_KEY).first();
+  if (!row) return { state: { format: "home-d1-v1", version: 1, tables: emptyTables() }, revision: 0 };
+  const state = JSON.parse(row.state_json);
+  if (!state || !state.tables) throw new Error("D1 state format is invalid.");
   for (const name of TABLE_NAMES) if (!Array.isArray(state.tables[name])) state.tables[name] = [];
-  return { state, etag: object.etag };
+  return { state, revision: Number(row.revision || 1) };
 };
 const mutateState = async (env, change) => {
   for (let attempt = 0; attempt < 12; attempt++) {
     const current = await readState(env);
     const result = await change(current.state);
     current.state.updated_at = new Date().toISOString();
-    const options = { httpMetadata: { contentType: "application/json; charset=utf-8" } };
-    options.onlyIf = current.etag ? { etagMatches: current.etag } : { etagDoesNotMatch: "*" };
-    const saved = await env.STORE.put(STATE_KEY, JSON.stringify(current.state), options);
-    if (saved) return result;
+    const serialized = JSON.stringify(current.state);
+    if (current.revision === 0) {
+      const inserted = await env.DB.prepare("INSERT OR IGNORE INTO app_state (state_key, state_json, updated_at, revision) VALUES (?, ?, ?, 1)")
+        .bind(STATE_KEY, serialized, current.state.updated_at).run();
+      if (inserted.meta?.changes === 1) return result;
+    } else {
+      const updated = await env.DB.prepare("UPDATE app_state SET state_json = ?, updated_at = ?, revision = revision + 1 WHERE state_key = ? AND revision = ?")
+        .bind(serialized, current.state.updated_at, STATE_KEY, current.revision).run();
+      if (updated.meta?.changes === 1) return result;
+    }
   }
-  throw new Error("Storage is busy. Please retry the request.");
+  throw new Error("Database is busy. Please retry the request.");
 };
 const requestBody = async req => { try { return await req.json(); } catch { return {}; } };
 const expired = value => {
@@ -110,12 +116,12 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, { headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type,Authorization" } });
-    if (!env.STORE) return json({ error: "R2 storage binding is unavailable." }, 503);
+    if (!env.DB || !env.STORE) return json({ error: "Database or R2 storage binding is unavailable." }, 503);
     try {
       if (url.pathname === "/api/health" && req.method === "GET") {
         const { state } = await readState(env);
         const counts = Object.fromEntries(TABLE_NAMES.map(name => [name, state.tables[name].length]));
-        return json({ app: "Home", storage: "R2", bucket: "nova8i", object: STATE_KEY, d1: false, schema: "home-r2-v1", canonicalPropertyCollection: "listings", legacyPropertyCollection: "properties", counts });
+        return json({ app: "Home", storage: "D1", database: "home1", assets: "R2", bucket: "nova8i", d1: true, schema: "home-d1-v1", canonicalPropertyCollection: "listings", legacyPropertyCollection: "properties", counts });
       }
       if (!url.pathname.startsWith("/api/")) return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff" } });
       const requestedPath = url.pathname.slice(4);
