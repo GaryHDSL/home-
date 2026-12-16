@@ -69,7 +69,7 @@ if (str_starts_with($path, '/api/')) {
       if(!$u || !password_verify($password,$u['password_hash'])) out(['error'=>'Email or password is incorrect.'],401);
       if($u['status']!=='active') out(['error'=>'This account is not active. Please contact support.'],403);
       $token=bin2hex(random_bytes(32));
-      $pdo->prepare('INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 DAY))')->execute([bin2hex(random_bytes(16),$u['id'],hash('sha256',$token)]);
+      $pdo->prepare('INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES(?,?,?,DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 DAY))')->execute([bin2hex(random_bytes(16)),$u['id'],hash('sha256',$token)]);
       out(['token'=>$token,'user'=>['id'=>$u['id'],'name'=>$u['full_name'],'email'=>$u['email'],'role'=>$u['role'],'account_type'=>$u['account_type']]]);
     }
     if($route==='auth/logout' && $method==='POST') { $u=user(); if($u){$h=$_SERVER['HTTP_AUTHORIZATION']??''; $pdo->prepare('DELETE FROM sessions WHERE token_hash=?')->execute([hash('sha256',substr($h,7))]);} out(['ok'=>true]); }
