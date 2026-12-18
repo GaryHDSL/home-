@@ -111,9 +111,10 @@ export default {
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, { headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type,Authorization" } });
     // Authentication is handled by the Python/PostgreSQL service when configured.
-    const pythonAuthPaths = new Set(["/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/me"]);
+    const pythonAuthPaths = new Set(["/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/me", "/api/health"]);
     if (env.PYTHON_AUTH_API_URL && pythonAuthPaths.has(url.pathname)) {
-      const upstream = new URL(url.pathname + url.search, env.PYTHON_AUTH_API_URL);
+      const upstreamPath = url.pathname === "/api/health" ? "/health" : url.pathname;
+      const upstream = new URL(upstreamPath + url.search, env.PYTHON_AUTH_API_URL);
       return fetch(new Request(upstream.toString(), req));
     }
     if (!env.STORE && url.pathname.startsWith("/api/")) return json({ error: "Property data storage is not configured. Authentication can still be served by the Python service." }, 503);
