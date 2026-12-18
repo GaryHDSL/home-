@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
@@ -55,6 +57,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Home Python Authentication API", version="1.0.0", lifespan=lifespan)
+
+
+@app.exception_handler(HTTPException)
+async def api_http_error(request, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"error": str(exc.detail)})
+
+
+@app.exception_handler(RequestValidationError)
+async def api_validation_error(request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=400,
+        content={"error": "Please check the required fields and try again."},
+    )
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
