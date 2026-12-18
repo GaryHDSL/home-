@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
+from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pwdlib import PasswordHash
 
@@ -41,7 +42,7 @@ async def lifespan(app: FastAPI):
         conninfo=DATABASE_URL,
         min_size=1,
         max_size=5,
-        kwargs={"autocommit": False, "connect_timeout": 10},
+        kwargs={"autocommit": False, "connect_timeout": 10, "row_factory": dict_row},
         open=False,
     )
     pool.open(wait=True, timeout=20)
