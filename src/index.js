@@ -32,7 +32,7 @@ function esc(s){return String(s||'').replace(/[&<>"']/g,function(c){return {'&':
 async function loadListings(){try{var d=await api('/listings');renderListings(d.listings||[])}catch(e){el('cards').innerHTML='<div class="empty">Listings are temporarily unavailable.</div>'}}
 async function saveListing(id){if(!token){openAuth('register');return}try{await api('/saved',{method:'POST',body:JSON.stringify({listing_id:id})});alert('Saved to your account.')}catch(e){alert(e.message)}}
 async function contactListing(id){if(!token){openAuth('register');return}var message=prompt('Write a message to the property advertiser:');if(!message)return;try{await api('/enquiries',{method:'POST',body:JSON.stringify({listing_id:id,message:message})});alert('Your enquiry has been sent.')}catch(e){alert(e.message)}}
-async function loadDashboard(){try{var d=await api('/me');me=d.user;el('dashboard').style.display='block';el('welcome').textContent='Signed in as '+me.name+' · '+me.email;el('roleCount').textContent=me.role;var s=await api('/saved');el('savedCount').textContent=s.listings.length;var l=await api('/my-listings');el('myCount').textContent=l.listings.length;el('dashListings').innerHTML=l.listings.map(function(x){return '<div class="stat"><b>'+esc(x.title)+'</b><p>'+money(x.price,x.purpose)+' · '+esc(x.city)+'</p><small>Status: '+esc(x.status)+'</small></div>'}).join('')}catch(e){token='';localStorage.removeItem('home_token')}}
+async function loadDashboard(){try{var d=await api('/me');me=d.user;el('dashboard').style.display='block';el('welcome').textContent='Signed in as '+me.name+' · '+me.email;el('roleCount').textContent=me.role;try{var s=await api('/saved');el('savedCount').textContent=s.listings.length}catch(e){el('savedCount').textContent='—'}try{var l=await api('/my-listings');el('myCount').textContent=l.listings.length;el('dashListings').innerHTML=l.listings.map(function(x){return '<div class="stat"><b>'+esc(x.title)+'</b><p>'+money(x.price,x.purpose)+' · '+esc(x.city)+'</p><small>Status: '+esc(x.status)+'</small></div>'}).join('')}catch(e){el('myCount').textContent='—';el('dashListings').innerHTML='<p class="sub">Your property dashboard data will be available when the listings database is connected.</p>'}}catch(e){token='';localStorage.removeItem('home_token');el('dashboard').style.display='none'}}
 function initMap(){if(!window.L)return;map=L.map('map').setView([-26.2041,28.0473],6);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map)}
 function locateMe(){if(!navigator.geolocation)return alert('Location is not available in this browser.');navigator.geolocation.getCurrentPosition(function(pos){map.setView([pos.coords.latitude,pos.coords.longitude],12);L.marker([pos.coords.latitude,pos.coords.longitude]).addTo(map).bindPopup('Your location').openPopup()},function(){alert('Could not access your location.')})}
 initMap();loadListings();if(token)loadDashboard();
@@ -110,7 +110,15 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, { headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type,Authorization" } });
-    if (!env.STORE) return json({ error: "R2 storage binding is unavailable." }, 503);
+    // Authentication is handled by the Python/PostgreSQL service when configured.
+    const pythonAuthPaths = new Set(["/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/me"]);
+    if (env.PYTHON_AUTH_API_URL && pythonAuthPaths.has(url.pathname)) {
+      const upstream = new URL(url.pathname + url.search, env.PYTHON_AUTH_API_URL);
+      const headers = new Headers(req.headers);
+      headers.delete("host");
+      return fetch(new Request(upstream.toString(), req));
+    }
+    if (!env.STORE && url.pathname.startsWith("/api/")) return json({ error: "Property data storage is not configured. Authentication can still be served by the Python service." }, 503);
     try {
       if (url.pathname === "/api/health" && req.method === "GET") {
         const { state } = await readState(env);
