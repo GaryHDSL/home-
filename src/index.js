@@ -114,8 +114,6 @@ export default {
     const pythonAuthPaths = new Set(["/api/auth/register", "/api/auth/login", "/api/auth/logout", "/api/me"]);
     if (env.PYTHON_AUTH_API_URL && pythonAuthPaths.has(url.pathname)) {
       const upstream = new URL(url.pathname + url.search, env.PYTHON_AUTH_API_URL);
-      const headers = new Headers(req.headers);
-      headers.delete("host");
       return fetch(new Request(upstream.toString(), req));
     }
     if (!env.STORE && url.pathname.startsWith("/api/")) return json({ error: "Property data storage is not configured. Authentication can still be served by the Python service." }, 503);
